@@ -90,9 +90,10 @@ struct Screen<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) { content }
-                .frame(maxWidth: 560)
-                .padding(20)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
         }
         .background(ink.ignoresSafeArea())
     }
@@ -130,13 +131,12 @@ struct ChimeApp: App {
     var body: some Scene { WindowGroup { Home().preferredColorScheme(.dark) } }
 }
 
-enum Route: Hashable { case songs, culture, settings, quiz }
+enum Route: Hashable { case songs, culture, settings, quiz, appreciation }
 
 @MainActor struct Home: View {
     @State private var path: [Route] = []
     @AppStorage("records") private var data = Data()
     @AppStorage("session") private var resumeData = Data()
-    @Environment(\.dynamicTypeSize) private var typeSize
     private var saved: SaveData { (try? JSONDecoder().decode(SaveData.self, from: data)) ?? SaveData() }
 
     var body: some View {
@@ -153,6 +153,7 @@ enum Route: Hashable { case songs, culture, settings, quiz }
                 case .culture: Culture(saved: saved)
                 case .settings: Settings { data = Data(); resumeData = Data() }
                 case .quiz: Quiz()
+                case .appreciation: Appreciation()
                 }
             }
         }.tint(gold)
@@ -182,7 +183,7 @@ enum Route: Hashable { case songs, culture, settings, quiz }
                 .tracking(3)
                 .foregroundStyle(Color(red: 0.98, green: 0.92, blue: 0.81))
                 .accessibilityAddTraits(.isHeader)
-            Text("循谱击钟，辨听高低三音")
+            Text("邂逅曾侯乙编钟，聆听青铜回响")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.72))
         }
@@ -222,11 +223,10 @@ enum Route: Hashable { case songs, culture, settings, quiz }
     }
 
     private var experiences: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10))
-            : AnyLayout(HStackLayout(spacing: 10))
-        return layout {
-            HomeExperience(title: "听音辨钟", subtitle: "敲钟试听，辨别音区", icon: "ear") { path.append(.quiz) }
+        VStack(spacing: 10) {
+            HomeExperience(title: "听钟辨音", subtitle: "辨高低三音与五正声", icon: "ear") { path.append(.quiz) }
             HomeExperience(title: "编钟图鉴", subtitle: "认识钟体与曲目", icon: "book.closed") { path.append(.culture) }
+            HomeExperience(title: "音乐鉴赏", subtitle: "聆听经典编钟古乐", icon: "music.note.list") { path.append(.appreciation) }
         }
     }
 }
@@ -295,30 +295,197 @@ private struct HomeExperience: View {
     }
 }
 
-struct Culture: View {
+@MainActor struct Culture: View {
     var saved: SaveData
+    @State private var audio = BellAudio()
+    @State private var selectedBell: Int? = nil
+    @AppStorage("effects") private var effects = 0.8
+
+    private static let bellPhotos = ["bell-niu", "bell-yong", "bell-bo"]
+
     var body: some View {
         Screen {
-            Text("钟体形制").font(.title2)
-            Text("曾侯乙编钟于 1978 年在湖北随州出土。整套共 65 件，分三层八组。").foregroundStyle(.secondary)
-            BellRack()
-            ForEach(Bell.all) { bell in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(bell.name) · \(bell.register)").foregroundStyle(lanes[bell.id])
-                    Text(bell.detail)
-                }.exhibitCard()
+            historyIntro
+            realPhoto
+            VStack(alignment: .leading, spacing: 16) {
+                Text("钟体形制").font(.title2)
+                Text("曾侯乙编钟于 1978 年在湖北随州出土。整套共 65 件，分三层八组。")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                bellCards
+                twoToneSection
+                Text("资料来源  湖北省博物馆《曾侯乙编钟》").font(.footnote).foregroundStyle(.secondary)
+                fiveNotes
             }
-            Text("一钟双音").font(.headline).foregroundStyle(gold)
-            Text("敲击同一件钟的正鼓部和侧鼓部，可发出两个不同的音。游戏将演奏简化为三种代表音区。")
-            Text("资料来源  湖北省博物馆《曾侯乙编钟》").font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text("曲目档案").font(.title2)
             ForEach(Song.all) { song in
                 VStack(alignment: .leading, spacing: 8) {
                     Label(song.title, systemImage: saved.unlocked.contains(song.id) ? "music.note" : "lock")
-                    Text(saved.unlocked.contains(song.id) ? song.background : "完成一次演奏后解锁").foregroundStyle(.secondary)
+                    Text(saved.unlocked.contains(song.id) ? song.background : "完成一次演奏后解锁")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }.exhibitCard()
             }
-        }.navigationTitle("编钟图鉴").navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationTitle("编钟图鉴")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { audio.prepare() }
+        .onDisappear { audio.shutdown() }
+    }
+
+    private var bellCards: some View {
+        VStack(spacing: 10) {
+            ForEach(Bell.all) { bell in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        selectedBell = (selectedBell == bell.id ? nil : bell.id)
+                    }
+                } label: {
+                    bellCard(bell)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(bell.name)，\(bell.register)")
+                .accessibilityHint("展开查看钟型")
+            }
+        }
+    }
+
+    private func bellCard(_ bell: Bell) -> some View {
+        let isOpen = selectedBell == bell.id
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("\(bell.name) · \(bell.register)").foregroundStyle(lanes[bell.id])
+                Spacer(minLength: 6)
+                if !isOpen { PulseDot(color: lanes[bell.id]) }
+            }
+            if isOpen, let image = bellPhoto(bell.id) {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 300)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+            Text(bell.detail)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.72))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(lanes[bell.id].opacity(isOpen ? 0.6 : 0.22)) }
+    }
+
+    private func bellPhoto(_ id: Int) -> UIImage? {
+        guard let path = Bundle.main.path(forResource: Self.bellPhotos[id], ofType: "jpg") else { return nil }
+        return UIImage(contentsOfFile: path)
+    }
+
+    private var twoToneSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("一钟双音").font(.headline).foregroundStyle(gold)
+            Text("每件钟的鼓部正中（正鼓部）与侧面（侧鼓部）可各发一音，常相隔三度，即为「一钟双音」。")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TwoToneBell(onStrike: { index in
+                audio.prepare()
+                audio.strikeNote(index == 0 ? 0 : 2, volume: effects)
+            })
+        }
+    }
+
+    private var historyIntro: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("编钟历史").font(.title2)
+            Text("曾侯乙编钟出土于湖北随州战国早期曾侯乙墓，距今两千四百余年，是我国现存规模最大、保存最完整的青铜礼乐器，见证先秦礼乐文明。")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var realPhoto: some View {
+        VStack(spacing: 8) {
+            if let photo = UIImage(contentsOfFile: Bundle.main.path(forResource: "zenghouyi-photo", ofType: "jpg") ?? "") {
+                Image(uiImage: photo).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(gold.opacity(0.28)) }
+                    .accessibilityLabel("曾侯乙编钟")
+            }
+            Text("出土于湖北随州擂鼓墩曾侯乙墓")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var fiveNotes: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("五正声").font(.headline).foregroundStyle(gold)
+            Text("宫、商、角、徵、羽是中国传统五声音阶，也是编钟乐律的基础。")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(PentaNote.all) { note in
+                Button {
+                    audio.prepare()
+                    audio.strikeNote(note.id, volume: effects)
+                } label: {
+                    noteCard(note)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("试听\(note.name)音")
+            }
+        }
+    }
+
+    private func noteCard(_ note: PentaNote) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(note.name)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(gold)
+                .frame(width: 40, height: 40)
+                .background(gold.opacity(0.12), in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(note.name) · \(note.pinyin)").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(note.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            PulseSpeaker()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(gold.opacity(0.18)) }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct PulseDot: View {
+    var color: Color
+    @State private var on = false
+    var body: some View {
+        ZStack {
+            Circle().stroke(color, lineWidth: 1.5)
+                .frame(width: 15, height: 15)
+                .scaleEffect(on ? 2.0 : 0.6)
+                .opacity(on ? 0 : 0.85)
+                .animation(.easeOut(duration: 1.5).repeatForever(autoreverses: false), value: on)
+            Circle().fill(color.opacity(0.9)).frame(width: 7, height: 7)
+        }
+        .frame(width: 24, height: 24)
+        .onAppear { on = true }
+    }
+}
+
+private struct PulseSpeaker: View {
+    @State private var on = false
+    var body: some View {
+        Image(systemName: "speaker.wave.2.fill")
+            .font(.caption).foregroundStyle(gold)
+            .scaleEffect(on ? 1.15 : 0.85)
+            .opacity(on ? 1 : 0.4)
+            .animation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: on)
+            .frame(width: 30, height: 40)
+            .onAppear { on = true }
     }
 }
 
@@ -351,6 +518,125 @@ struct Settings: View {
         .alert("清空成绩与图鉴进度？", isPresented: $confirm) {
             Button("取消", role: .cancel) {}
             Button("清空", role: .destructive, action: reset)
+        }
+    }
+}
+
+struct Appreciation: View {
+    @StateObject private var player = PiecePlayer()
+
+    var body: some View {
+        Screen {
+            Text("音乐鉴赏").font(.title2)
+            Text("选取经典编钟古乐片段，聆听青铜钟声跨越千年的回响。").foregroundStyle(.secondary)
+            ForEach(MusicPiece.all) { piece in
+                pieceCard(piece)
+            }
+        }
+        .navigationTitle("音乐鉴赏").navigationBarTitleDisplayMode(.inline)
+        .onDisappear { player.stop() }
+    }
+
+    private func pieceCard(_ piece: MusicPiece) -> some View {
+        let isCurrent = player.currentID == piece.id
+        let playing = isCurrent && player.isPlaying
+        let hasAudio = player.hasAudio(for: piece)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "music.note")
+                    .font(.title3).foregroundStyle(gold)
+                    .frame(width: 40, height: 40)
+                    .background(gold.opacity(0.12), in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(piece.title).font(.headline).foregroundStyle(.white)
+                    Text(piece.source).font(.caption).foregroundStyle(gold.opacity(0.9))
+                }
+                Spacer(minLength: 0)
+                Button {
+                    if hasAudio { player.toggle(piece) }
+                } label: {
+                    Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 40))
+                        .foregroundStyle(hasAudio ? gold : .white.opacity(0.3))
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasAudio)
+                .accessibilityLabel(playing ? "暂停" : "播放\(piece.title)")
+            }
+            Text(piece.appreciation)
+                .font(.subheadline).foregroundStyle(.white.opacity(0.82)).lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if isCurrent && hasAudio {
+                ProgressView(value: player.progress)
+                    .tint(gold)
+                    .accessibilityLabel("播放进度")
+            }
+            if !hasAudio {
+                Text("音频未内置，可在 Media 目录加入 \(piece.audioName) 音频文件。")
+                    .font(.footnote).foregroundStyle(lanes[2])
+            }
+        }.exhibitCard()
+    }
+}
+
+@MainActor private struct TwoToneBell: View {
+    var onStrike: @MainActor (Int) -> Void
+    @State private var flash: Int? = nil
+    @State private var flashTask: Task<Void, Never>? = nil
+    @State private var ringOn = false
+
+    private var photo: UIImage? {
+        guard let path = Bundle.main.path(forResource: "bell-duet", ofType: "jpg") else { return nil }
+        return UIImage(contentsOfFile: path)
+    }
+
+    var body: some View {
+        ZStack {
+            if let image = photo {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                BellArt(color: gold, lit: flash != nil)
+            }
+        }
+        .frame(width: 200, height: 330)
+        .overlay {
+            ZStack {
+                dot(tag: 0).offset(x: 0, y: -22)
+                dot(tag: 1).offset(x: 50, y: -22)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onAppear { ringOn = true }
+    }
+
+    private func dot(tag: Int) -> some View {
+        Button { strike(tag) } label: {
+            ZStack {
+                Circle().stroke(gold, lineWidth: 1.5)
+                    .frame(width: 30, height: 30)
+                    .scaleEffect(ringOn ? 1.8 : 0.9)
+                    .opacity(ringOn ? 0 : 0.8)
+                    .animation(.easeOut(duration: 1.5).repeatForever(autoreverses: false), value: ringOn)
+                Circle().fill(gold.opacity(flash == tag ? 0.95 : 0.4))
+                Circle().strokeBorder(gold, lineWidth: 1.5)
+                Image(systemName: "waveform")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(flash == tag ? ink : gold)
+            }
+            .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tag == 0 ? "敲击正鼓部" : "敲击侧鼓部")
+        .accessibilityHint("播放该部位的钟声")
+    }
+
+    private func strike(_ tag: Int) {
+        onStrike(tag)
+        flash = tag
+        flashTask?.cancel()
+        flashTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(260))
+            if !Task.isCancelled { flash = nil }
         }
     }
 }
