@@ -94,8 +94,8 @@ def write_project():
     sources, resources = [], []
     for file in swift + media:
         source = file.suffix == ".swift"
-        kind = {".swift": "sourcecode.swift", ".wav": "audio.wav", ".json": "text.json",
-                ".jpg": "image.jpeg"}[file.suffix]
+        kind = {".swift": "sourcecode.swift", ".wav": "audio.wav", ".mp3": "audio.mp3",
+                ".m4a": "audio.m4a", ".json": "text.json", ".jpg": "image.jpeg"}[file.suffix]
         path = file.relative_to(ROOT).as_posix()
         reference = add(path, "PBXFileReference", lastKnownFileType=kind, path=path, sourceTree="<group>")
         references.append(reference)

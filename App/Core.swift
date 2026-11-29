@@ -82,6 +82,50 @@ struct Bell: Identifiable {
     ]
 }
 
+struct PentaNote: Identifiable {
+    let id: Int
+    let name: String
+    let pinyin: String
+    let sample: String
+    let detail: String
+
+    static let all = [
+        PentaNote(id: 0, name: "宫", pinyin: "Gōng", sample: "gong",
+                  detail: "五正声之首，音色沉厚庄重，古人以之象征君主与大地。"),
+        PentaNote(id: 1, name: "商", pinyin: "Shāng", sample: "shang",
+                  detail: "清越悠扬，常用于表达肃穆与沉思。"),
+        PentaNote(id: 2, name: "角", pinyin: "Jué", sample: "jue",
+                  detail: "明亮激越，象征春回大地、万物萌发。"),
+        PentaNote(id: 3, name: "徵", pinyin: "Zhǐ", sample: "zhi",
+                  detail: "嘹亮热烈，象征盛夏与欢庆。"),
+        PentaNote(id: 4, name: "羽", pinyin: "Yǔ", sample: "yu",
+                  detail: "清冷幽远，象征流水与静谧。")
+    ]
+}
+
+struct MusicPiece: Identifiable {
+    let id: String
+    let title: String
+    let source: String
+    let appreciation: String
+    let audioName: String
+
+    static let all = [
+        MusicPiece(id: "chushang", title: "《楚商》",
+                   source: "编钟为主奏，曾侯乙编钟复原经典名曲，楚风厚重庄重。",
+                   appreciation: "以编钟浑厚钟声为主奏，再现战国楚地乐风。钟声层层铺展，低音沉厚、高音清越，尽显楚风厚重庄重之气象，是曾侯乙编钟复原演奏中极具代表性的经典名曲。",
+                   audioName: "piece_chushang"),
+        MusicPiece(id: "dongfanghong", title: "《东方红》",
+                   source: "1978 年出土原件奏响的第一首乐曲，全套编钟独奏。",
+                   appreciation: "1978 年曾侯乙编钟出土后，用原件奏响的第一首乐曲正是《东方红》。全套编钟独奏，钟声庄严恢弘，见证千年青铜礼乐器重获新声的历史时刻。",
+                   audioName: "piece_dongfanghong"),
+        MusicPiece(id: "jiuge", title: "《九歌·东皇太一》",
+                   source: "编钟核心主奏，取材楚辞，恢弘肃穆。",
+                   appreciation: "取材屈原《九歌》首篇，以编钟为核心主奏。钟声肃穆庄严，铺展出楚地祭祀东皇太一的恢弘场面，再现先秦祭神礼乐的庄重氛围。",
+                   audioName: "piece_jiuge")
+    ]
+}
+
 enum Verdict: String {
     case perfect = "完美", great = "良好", miss = "失误"
 }

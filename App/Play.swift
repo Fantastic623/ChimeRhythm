@@ -205,7 +205,7 @@ private struct SongCard: View {
                 start()
             }
         }
-        .onDisappear { flash?.cancel(); audio.pause() }
+        .onDisappear { flash?.cancel(); audio.shutdown() }
         .onChange(of: phase, perform: { (value: ScenePhase) in
             if value != .active { pause() }
         })
@@ -440,21 +440,49 @@ private struct SongCard: View {
     }
 }
 
+enum QuizMode: String, CaseIterable {
+    case easy, advanced
+    var title: String {
+        switch self {
+        case .easy: return "初识钟鸣"
+        case .advanced: return "精辨五音"
+        }
+    }
+    var count: Int { self == .easy ? Bell.all.count : PentaNote.all.count }
+}
+
 @MainActor struct Quiz: View {
     @AppStorage("effects") private var effects = 0.8
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
     @State private var audio = BellAudio()
-    @State private var questions = (0..<10).map { _ in Int.random(in: 0..<Bell.all.count) }
+    @State private var mode: QuizMode = .easy
+    @State private var questions: [Int] = []
     @State private var index = 0
     @State private var score = 0
+    @State private var combo = 0
+    @State private var longest = 0
+    @State private var correctCount = 0
     @State private var answer: Int?
     @State private var heard = false
     @State private var ready = false
+    @State private var striking = false
+    @State private var strikeTask: Task<Void, Never>?
+
+    private let questionCount = 10
+    private let pentaColors: [Color] = [
+        gold,
+        Color(red: 0.52, green: 0.80, blue: 0.66),
+        Color(red: 0.93, green: 0.61, blue: 0.47),
+        Color(red: 0.55, green: 0.68, blue: 0.90),
+        Color(red: 0.78, green: 0.55, blue: 0.82)
+    ]
 
     var body: some View {
         Screen {
+            modePicker
             if index == questions.count {
-                quizResults
+                results
             } else {
                 questionHeader
                 audition
@@ -463,15 +491,34 @@ private struct SongCard: View {
                 if let answer { answerFeedback(answer) }
             }
         }
-        .navigationTitle("听音辨钟")
+        .navigationTitle("听钟辨音")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { audio.prepare(); ready = audio.available }
-        .onDisappear { audio.pause() }
+        .onAppear {
+            audio.prepare()
+            ready = audio.available
+            if questions.isEmpty { newRound() }
+        }
+        .onDisappear { strikeTask?.cancel(); audio.shutdown() }
+        .onChange(of: mode) { _ in newRound() }
+    }
+
+    private var modePicker: some View {
+        Picker("模式", selection: $mode) {
+            ForEach(QuizMode.allCases, id: \.self) { m in
+                Text(m.title).tag(m)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(minHeight: 44)
     }
 
     private var questionHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("第 \(index + 1) / \(questions.count) 题").font(.headline).monospacedDigit()
+            HStack {
+                Text("第 \(index + 1) / \(questions.count) 题").font(.headline).monospacedDigit()
+                Spacer()
+                Text("得分 \(score)").font(.headline).monospacedDigit().foregroundStyle(gold)
+            }
             ProgressView(value: Double(index), total: Double(questions.count))
                 .accessibilityLabel("辨音进度")
         }
@@ -480,7 +527,7 @@ private struct SongCard: View {
     private var audition: some View {
         VStack(spacing: 8) {
             Button { playQuestion() } label: {
-                QuizBell()
+                StrikingBell(striking: striking, reduced: reduceMotion)
                     .frame(width: 142, height: 162)
                     .contentShape(Rectangle())
             }
@@ -512,30 +559,31 @@ private struct SongCard: View {
     }
 
     private var answerOptions: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(heard ? "这是什么音？" : "试听后选择音区")
+        VStack(alignment: .leading, spacing: 8) {
+            Text(heard ? "这是什么音？" : "试听后选择")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.white.opacity(0.78))
-            layout {
-                ForEach(Bell.all) { bell in
-                    answerButton(for: bell)
+            VStack(spacing: 8) {
+                if mode == .easy {
+                    ForEach(Bell.all) { bell in
+                        answerButton(id: bell.id, label: bell.register, tint: lanes[bell.id])
+                    }
+                } else {
+                    ForEach(PentaNote.all) { note in
+                        answerButton(id: note.id, label: "\(note.name) · \(note.pinyin)", tint: pentaColors[note.id])
+                    }
                 }
             }
             .disabled(!heard || answer != nil)
         }
     }
 
-    private func answerButton(for bell: Bell) -> some View {
-        let chosen = answer == bell.id
-        let tint = lanes[bell.id]
-        return Button { select(bell.id) } label: {
-            Text(bell.register)
+    private func answerButton(id: Int, label: String, tint: Color) -> some View {
+        let chosen = answer == id
+        return Button { select(id) } label: {
+            Text(label)
                 .font(.headline)
                 .foregroundStyle(heard ? tint : .white.opacity(0.58))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(chosen ? tint.opacity(0.20) : panel, in: RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(chosen ? 0.75 : 0.23)) }
@@ -546,46 +594,99 @@ private struct SongCard: View {
     }
 
     private func answerFeedback(_ answer: Int) -> some View {
-        let correct = Bell.all[questions[index]]
+        let correctIndex = questions[index]
+        let (label, detail): (String, String) = mode == .easy
+            ? (Bell.all[correctIndex].register, Bell.all[correctIndex].detail)
+            : ("\(PentaNote.all[correctIndex].name)（\(PentaNote.all[correctIndex].pinyin)）", PentaNote.all[correctIndex].detail)
+        let correct = answer == correctIndex
         return VStack(alignment: .leading, spacing: 9) {
-            Text(answer == correct.id ? "答对了 · \(correct.register)" : "正确答案 · \(correct.register)")
-                .font(.headline).foregroundStyle(gold)
-            Text(correct.detail).font(.subheadline)
+            Text(correct ? "答对了 · \(label)" : "正确答案 · \(label)")
+                .font(.headline).foregroundStyle(correct ? lanes[1] : lanes[2])
+            Text(detail).font(.subheadline)
+            if combo > 1 {
+                Text("连对 \(combo) · 额外 +5").font(.caption).foregroundStyle(gold)
+            }
             MenuButton(title: index == questions.count - 1 ? "查看结果" : "下一题",
                        icon: "arrow.right", primary: true) {
                 index += 1
                 self.answer = nil
                 heard = false
+                striking = false
             }
         }
     }
 
-    private var quizResults: some View {
+    private var results: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("辨音完成").font(.title)
-            Text("答对 \(score) / \(questions.count) · 正确率 \(score * 100 / questions.count)%").exhibitCard()
-            MenuButton(title: "再试一次", icon: "arrow.clockwise", primary: true) {
-                questions = questions.map { _ in Int.random(in: 0..<Bell.all.count) }
-                index = 0
-                score = 0
-                answer = nil
-                heard = false
-            }
+            Text(verdict).font(.title3).foregroundStyle(gold)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("总分  \(score)").font(.title).monospacedDigit()
+                Text("最高连对  \(longest)").monospacedDigit()
+                Text("答对  \(correctCount) / \(questions.count)").monospacedDigit()
+                ProgressView(value: Double(correctCount), total: Double(questions.count))
+            }.exhibitCard()
+            MenuButton(title: "再来一轮", icon: "arrow.clockwise", primary: true) { newRound() }
+            MenuButton(title: "返回首页", icon: "house") { dismiss() }
         }
+    }
+
+    private var verdict: String {
+        switch score {
+        case 130...: return "金声玉振，闻者忘倦"
+        case 100...: return "黄钟大吕，余音绕梁"
+        case 70...: return "钟鸣鼎食，渐入佳境"
+        case 40...: return "初闻钟声，意犹未尽"
+        default: return "青铜初鸣，尚待精进"
+        }
+    }
+
+    private func newRound() {
+        strikeTask?.cancel()
+        questions = (0..<questionCount).map { _ in Int.random(in: 0..<mode.count) }
+        index = 0
+        score = 0
+        combo = 0
+        longest = 0
+        correctCount = 0
+        answer = nil
+        heard = false
+        striking = false
     }
 
     private func playQuestion() {
         guard index < questions.count else { return }
         audio.prepare()
-        audio.strike(questions[index], volume: effects)
-        ready = audio.available
-        if ready { heard = true }
+        if mode == .easy {
+            audio.strike(questions[index], volume: effects)
+        } else {
+            audio.strikeNote(questions[index], volume: effects)
+        }
+        let ok = mode == .easy ? audio.available : audio.pentatonicAvailable
+        ready = ok
+        if ok {
+            heard = true
+            striking = true
+            strikeTask?.cancel()
+            strikeTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1300))
+                if !Task.isCancelled { striking = false }
+            }
+        }
     }
 
-    private func select(_ lane: Int) {
+    private func select(_ id: Int) {
         guard heard, answer == nil, index < questions.count else { return }
-        answer = lane
-        if lane == questions[index] { score += 1 }
+        answer = id
+        if id == questions[index] {
+            combo += 1
+            longest = max(longest, combo)
+            score += 10
+            if combo > 1 { score += 5 }
+            correctCount += 1
+        } else {
+            combo = 0
+        }
     }
 }
 
@@ -670,5 +771,42 @@ private struct QuizBellSilhouette: Shape {
         outline.addQuadCurve(to: point(0.41, 0.19), control: point(0.31, 0.20))
         outline.closeSubpath()
         return outline
+    }
+}
+
+private struct StrikingBell: View {
+    let striking: Bool
+    let reduced: Bool
+
+    var body: some View {
+        ZStack {
+            if striking && !reduced {
+                BellRipple()
+            }
+            QuizBell()
+                .shadow(color: striking ? gold.opacity(0.9) : .clear, radius: striking ? 26 : 0)
+        }
+    }
+}
+
+private struct BellRipple: View {
+    var body: some View {
+        TimelineView(.animation) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            Canvas { ctx, size in
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                let base = min(size.width, size.height) * 0.42
+                for i in 0..<3 {
+                    let raw = (time.truncatingRemainder(dividingBy: 1.2) / 1.2) + Double(i) / 3.0
+                    let progress = raw.truncatingRemainder(dividingBy: 1.0)
+                    let radius = base * (0.5 + progress * 1.1)
+                    let opacity = (1.0 - progress) * 0.75
+                    let rect = CGRect(x: center.x - radius, y: center.y - radius,
+                                      width: radius * 2, height: radius * 2)
+                    ctx.stroke(Path(ellipseIn: rect), with: .color(gold.opacity(opacity)), lineWidth: 2)
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
